@@ -1,5 +1,5 @@
 {$UNDEF SCRIPT_ID}{$DEFINE SCRIPT_ID := '48c08e37-258c-49c4-88be-a0098fb14948'}
-{$DEFINE SCRIPT_REVISION := '13'}
+{$DEFINE SCRIPT_REVISION := '15'}
 {$IFDEF WINDOWS}{$DEFINE SCRIPT_GUI}{$ENDIF}
 {$I SRL-B/osr.simba}
 {$I BashLib/osr.simba}
@@ -743,12 +743,51 @@ var
 {$ENDIF}
 
 
-var
-  InfectedRootsBot: TInfectedRootsChopper;
+{$IFDEF SCRIPT_GUI}
+
+procedure ApplySavedActionSettings();
 
 begin
+
+  BASHUseLauncherAccount();
+
+  Config.InitGUI();
+
+  Config.Username := BASHPremiumCurrentUser();
+
+  Config.LoadActionSettings();
+
+  BASHApplyStoredAntiban(Config.Username);
+
+  WriteLn('[LAUNCHER] Using the saved settings for ', Config.Username);
+
+end;
+
+{$ENDIF}
+
+
+
+begin
+
   {$IFDEF SCRIPT_GUI}
-  Sync(@Config.Run);
+
+  if GetEnvironmentVariable('BASH_LAUNCHER') = '1' then
+
+  begin
+
+    ApplySavedActionSettings();
+
+    BASHSetupLauncherRemoteInput();
+
+  end
+
+  else
+
+    Sync(@Config.Run);
+
   {$ENDIF}
+
   InfectedRootsBot.Run(WLSettings.MaxActions, WLSettings.MaxTime);
+
 end.
+

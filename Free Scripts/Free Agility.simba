@@ -1,5 +1,5 @@
 {$UNDEF SCRIPT_ID}{$DEFINE SCRIPT_ID := 'e4b7a2c9-1f58-4d63-8a20-6c9e3b1d7f45'}
-{$UNDEF SCRIPT_REVISION}{$DEFINE SCRIPT_REVISION := '1'}
+{$UNDEF SCRIPT_REVISION}{$DEFINE SCRIPT_REVISION := '3'}
 {$IFDEF WINDOWS}{$DEFINE SCRIPT_GUI}{$ENDIF}
 {$I SRL-B/osr.simba}
 {$I BashLib/osr.simba}
@@ -69,7 +69,7 @@ type
     MarkMode: Boolean;
     LapCount, MarksGained, StartingMarks: Int32;
     LastReportTime: UInt64;
-    StartXP, PrevXP: Int64;
+    StartXP, PrevXP, ClickXP: Int64;
     PetReceived: Boolean;
     LastSystemUpdateCheck: UInt64;
     PosCache: TRSPosition;
@@ -84,13 +84,11 @@ const
 
   AGILITY_PLUGIN_MIN_PIXELS = 20;
   AGILITY_MARK_MIN_PIXELS = 15;
-  AGILITY_OVERLAY_EXPAND = 20;
   AGILITY_OVERLAY_HEIGHT = 7;
   AGILITY_CLICK_RETRIES = 3;
   AGILITY_BANK_LOCAL_RADIUS = 400;
   AGILITY_BANK_LOCAL_KEEP = 2;
   AGILITY_XP_GRACE_MS = 800;
-  AGILITY_XP_MAX_DELTA = 3000;
   AGILITY_WALK_PX = 68;
   AGILITY_WALK_STOP_PX = 48;
   AGILITY_CLICK_SETTLE_MS = 400;
@@ -1044,6 +1042,13 @@ begin
   Result := Self.MarkMode;
 end;
 
+function AIOAgility.ObstacleOverlayIsGreen(): Boolean;
+begin
+  if Self.HasOverlay(AgilityPluginMark(), AGILITY_MARK_MIN_PIXELS) then
+    Exit(False);
+  Result := Self.HasOverlay(AgilityPluginGreen(), AGILITY_PLUGIN_MIN_PIXELS);
+end;
+
 function AIOAgility.DetectAgilityPlugin(): Boolean;
 begin
   Result := Self.PluginMode;
@@ -1112,14 +1117,12 @@ end;
 function AIOAgility.ObstacleSearchBox(tile: TPoint): TBox;
 var
   me: TPoint;
-  raised: TRectangle;
 begin
   Result := [0, 0, 0, 0];
   if not Self.TileOnCurrentPlane(tile) then
     Exit;
   me := Self.ReadPosition().ToPoint();
-  raised := Map.GetTileMS(me, tile, AGILITY_OVERLAY_HEIGHT);
-  Result := raised.Bounds.Expand(AGILITY_OVERLAY_EXPAND, MainScreen.Bounds);
+  Result := Map.GetTileMS(me, tile, AGILITY_OVERLAY_HEIGHT).Bounds;
 end;
 
 
@@ -1172,10 +1175,37 @@ begin
   Result := True;
 end;
 
-function AIOAgility.HoverClusterForUptext(chosen: TPointArray; uptext: TStringArray): Boolean;
+function AIOAgility.ObstacleUpTextShowing(uptext: TStringArray): Boolean;
+var
+  found, wanted: String;
+  i: Int32;
+begin
+  Result := False;
+  if Length(uptext) = 0 then
+    Exit(True);
+  wanted := uptext[0];
+  for i := 1 to High(uptext) do
+    wanted += ', ' + uptext[i];
+  found := MainScreen.GetUpText();
+  if found.ContainsAny(uptext) then
+  begin
+    Wait(50, 70);
+    found := MainScreen.GetUpText();
+    Result := found.ContainsAny(uptext);
+  end;
+  if not Result then
+  begin
+    Wait(80, 110);
+    found := MainScreen.GetUpText();
+    Result := found.ContainsAny(uptext);
+  end;
+  WriteLn('[AGILITY] uptext wanted ', wanted, ' found "', found, '"');
+end;
+
+function AIOAgility.HoverClusterForUptext(chosen: TPointArray; uptext: TStringArray; settle: Boolean = False): Boolean;
 var
   hoverBox: TBox;
-  hoverTry: Int32;
+  hoverTry, tries: Int32;
 begin
   Result := False;
   hoverBox := chosen.Bounds();
@@ -1185,11 +1215,16 @@ begin
     hoverBox := hoverBox.Expand(-2);
   PluginHoverBox := hoverBox;
 
-  for hoverTry := 1 to 3 do
+  tries := 3;
+  if settle then
+    tries := 4;
+  for hoverTry := 1 to tries do
   begin
     Mouse.Move(SRL.RandomPoint(hoverBox));
-    if MainScreen.GetUpText().ContainsAny(uptext) or MainScreen.IsUpText(uptext, 200) then
+    if Self.ObstacleUpTextShowing(uptext) then
       Exit(True);
+    if Self.TakeHoveredMark() then
+      Continue;
   end;
 end;
 
@@ -1237,6 +1272,7 @@ var
   pixels, chosen: TPointArray;
 begin
   Result := False;
+  area.LimitTo(MainScreen.Bounds);
   if (area.Width < 2) or (area.Height < 2) then
     Exit;
 
@@ -1245,84 +1281,81 @@ begin
     Result := Self.HoverClusterForUptext(chosen, uptext);
 end;
 
-function AIOAgility.TryFindPluginOverlay(area: TBox; near: TPoint; uptext: TStringArray; tight: Boolean = False; preferSmall: Boolean = False): Boolean;
+function AIOAgility.TryFindPluginOverlay(area: TBox; near: TPoint; uptext: TStringArray; tight: Boolean = False; preferSmall: Boolean = False; settle: Boolean = False; what: String = ''): Boolean;
 var
   greenPx, redPx, pixels, chosen: TPointArray;
-  outline, search, grown: TBox;
-  pass: Int32;
+  hoverCheck, colorArea: TBox;
+  labelText: String;
 begin
   Result := False;
+  area.LimitTo(MainScreen.Bounds);
   if (area.Width < 2) or (area.Height < 2) then
     Exit;
 
-  search := area;
-  for pass := 1 to 2 do
-  begin
-    SRL.FindColors(greenPx, AgilityPluginGreen(), search);
-    SRL.FindColors(redPx, AgilityPluginMark(), search);
-    if Length(redPx) > Length(greenPx) then
-      pixels := redPx
-    else
-      pixels := greenPx;
-    if Length(pixels) < 4 then
-      Break;
-
-    outline := pixels.Bounds();
-    if (not tight) and (pass = 1) then
-    begin
-      grown := search;
-      if outline.X1 <= search.X1 + 1 then
-        grown.X1 := Max(MainScreen.Bounds.X1, grown.X1 - 40);
-      if outline.Y1 <= search.Y1 + 1 then
-        grown.Y1 := Max(MainScreen.Bounds.Y1, grown.Y1 - 40);
-      if outline.X2 >= search.X2 - 1 then
-        grown.X2 := Min(MainScreen.Bounds.X2, grown.X2 + 40);
-      if outline.Y2 >= search.Y2 - 1 then
-        grown.Y2 := Min(MainScreen.Bounds.Y2, grown.Y2 + 40);
-      if (grown.X1 <> search.X1) or (grown.Y1 <> search.Y1) or
-         (grown.X2 <> search.X2) or (grown.Y2 <> search.Y2) then
-      begin
-        search := grown;
-        Continue;
-      end;
-    end;
-    Break;
-  end;
+  colorArea := MainScreen.Bounds;
+  if what = '' then
+    labelText := 'colour search '
+  else
+    labelText := what + ' colour search ';
+  WriteLn('[AGILITY] ', labelText, colorArea.X1, ',', colorArea.Y1, ' ',
+    colorArea.X2, ',', colorArea.Y2, ' tile ', area.X1, ',', area.Y1, ' ',
+    area.X2, ',', area.Y2, ' near ', near.X, ',', near.Y);
+  SRL.FindColors(greenPx, AgilityPluginGreen(), colorArea);
+  SRL.FindColors(redPx, AgilityPluginMark(), colorArea);
+  if Length(greenPx) >= AGILITY_PLUGIN_MIN_PIXELS then
+    pixels := greenPx
+  else
+    pixels := redPx;
 
   if Length(pixels) < 4 then
-    Exit(area.Expand(40, MainScreen.Bounds).Contains(Mouse.Position) and
-         MainScreen.IsUpText(uptext, 120));
+  begin
+    hoverCheck := area;
+    if not tight then
+      hoverCheck := area.Expand(40, MainScreen.Bounds);
+    if not hoverCheck.Contains(Mouse.Position) then
+      Exit(False);
+    if Self.ObstacleUpTextShowing(uptext) then
+      Exit(True);
+    if Self.TakeHoveredMark() then
+      Exit(False);
+    Exit(False);
+  end;
 
   if preferSmall then
     Result := Self.HoverSmallestMatching(pixels, uptext)
   else if Self.NearestCluster(pixels, near, chosen) then
-    Result := Self.HoverClusterForUptext(chosen, uptext);
+    Result := Self.HoverClusterForUptext(chosen, uptext, settle);
 end;
 
 function AIOAgility.FindObstacleOverlay(Obs: TAgilityObstacleDef; search: TBox; mean: TPoint): Boolean;
 begin
-  Result := Self.TryFindPluginOverlay(search, mean, Obs.UpText);
+  Result := Self.TryFindPluginOverlay(search, mean, Obs.UpText, False, False, False, Obs.Name);
 end;
 
 
 
-function AIOAgility.TryHoverTile(MSRect: TRectangle; uptext: TStringArray): Boolean;
+function AIOAgility.TryHoverTile(MSRect: TRectangle; uptext: TStringArray; settle: Boolean = False): Boolean;
 var
-  i: Int32;
+  i, tries: Int32;
   pt: TPoint;
 begin
   Result := False;
   if not MainScreen.IsVisible(MSRect.Mean()) then
     Exit;
 
-  for i := 1 to 4 do
+  tries := 4;
+  if settle then
+    tries := 5;
+  for i := 1 to tries do
   begin
     pt := SRL.RandomPoint(MSRect);
     if MainScreen.GetPlayerBox().Contains(pt) then
       Continue;
     Mouse.Move(pt);
-    if WaitUntil(MainScreen.IsUpText(uptext), 35, 500) then
+    if Self.ObstacleUpTextShowing(uptext) then
       Exit(True);
+    if Self.TakeHoveredMark() then
+      Continue;
   end;
 end;
 
@@ -1367,6 +1400,11 @@ begin
 
   if (Obs.AngleMin <> 0) and (Obs.AngleMax <> 0) then
     Minimap.RotateWithinAngles(Obs.AngleMin, Obs.AngleMax)
+  else if HasMapTile(Obs.WalkTile) then
+  begin
+    WriteLn('[CAMERA] no overlay for ', Obs.Name, ', turning toward it');
+    Self.TurnCompass(Self.CompassToward(Obs.WalkTile));
+  end
   else
   begin
     WriteLn('[CAMERA] no overlay for ', Obs.Name);
@@ -1420,6 +1458,18 @@ begin
     Exit;
   mean := Map.GetTileMS(Self.ReadPosition().ToPoint(), Obs.WalkTile, AGILITY_OVERLAY_HEIGHT).Mean();
   Result := MainScreen.Bounds.Expand(-40).Contains(mean);
+end;
+
+function AIOAgility.CompassToward(tile: TPoint): Double;
+var
+  me: TPoint;
+begin
+  me := Self.ReadPosition().ToPoint();
+  Result := Degrees(ArcTan2(tile.X - me.X, me.Y - tile.Y));
+  while Result < 0 do
+    Result += 360;
+  while Result >= 360 do
+    Result -= 360;
 end;
 
 procedure AIOAgility.TurnCompass(angle: Double);
@@ -1486,25 +1536,30 @@ procedure AIOAgility.FaceTile(tile: TPoint);
 var
   i: Int32;
   mm: TPoint;
+  angle: Double;
 begin
   if (not HasMapTile(tile)) or Self.TileOnScreen(tile) or (not Self.TileOnCurrentPlane(tile)) then
     Exit;
 
-  for i := 1 to 3 do
+  angle := Self.CompassToward(tile);
+  WriteLn('[CAMERA] facing ', ToStr(tile), ' at ', Round(angle));
+  Self.TurnCompass(angle);
+  if Self.TileOnScreen(tile) or WaitUntil(Self.TileOnScreen(tile), 50, 900) then
+    Exit;
+
+  for i := 1 to 2 do
   begin
     if Self.TileOnScreen(tile) then
       Exit;
 
     mm := Self.AimMM(tile);
-    if not Minimap.IsPointOn(mm) then
-      Self.TurnCompass(Minimap.GetCompassAngle(True) + 90)
+    if Minimap.IsPointOn(mm) then
+      Self.FaceMM(mm)
     else
-      Self.FaceMM(mm);
+      Self.TurnCompass(angle);
 
     if Self.TileOnScreen(tile) or WaitUntil(Self.TileOnScreen(tile), 50, 800) then
       Exit;
-
-    Antiban.RandomRotate();
   end;
 
   WriteLn('[CAMERA] tile still off-screen ', ToStr(tile));
@@ -1538,7 +1593,7 @@ begin
   if not MainScreen.Bounds.Contains(mean) then
     Exit;
   if WallApproachTry = 0 then
-    WriteLn('[AGILITY] ', obs.Name, ' on screen, stopping before the click');
+    WriteLn('[AGILITY] ', obs.Name, ' on screen, waiting until stopped');
   WallApproachTry := GetTickCount() + 350;
   walker^.Walking := False;
 end;
@@ -1638,6 +1693,29 @@ begin
             ((Pos('ark', text) > 0) or (Pos('race', text) > 0));
 end;
 
+function AIOAgility.TakeHoveredMark(): Boolean;
+var
+  InitialMarkCount: Int32;
+begin
+  Result := False;
+  if not Self.UptextIsMark() then
+    Exit;
+  InitialMarkCount := Inventory.CountItemStack('Mark of grace');
+  Mouse.Click(MOUSE_LEFT);
+  Result := MainScreen.DidRedClick;
+  if not Result then
+    Exit;
+
+  if WaitUntil(Inventory.CountItemStack('Mark of grace') > InitialMarkCount, 50, 4000) then
+  begin
+    Self.MarksGained := Inventory.CountItemStack('Mark of grace') - Self.StartingMarks;
+    WriteLn('[AGILITY] Picked up a Mark of grace');
+    WL.Activity.Restart();
+    Self.MarkMode := False;
+  end;
+  Self.DetectMarkMode();
+end;
+
 function AIOAgility.TryClickMarkOverlay(MSRect: TRectangle): Boolean;
 var
   TPA: TPointArray;
@@ -1646,7 +1724,7 @@ var
   center: TPoint;
   Square: TBox;
   spots: TPointArray;
-  InitialMarkCount, i, best, score, bestScore: Int32;
+  i, best, score, bestScore: Int32;
 begin
   Result := False;
   Finder.Colors := [AgilityPluginMark()];
@@ -1654,7 +1732,7 @@ begin
   Finder.MinShortSide := 4;
   Finder.MinLongSide := 4;
 
-  ATPA := MainScreen.FindObject(Finder, MSRect.Bounds);
+  ATPA := MainScreen.FindObject(Finder, MSRect.Bounds.Expand(24, MainScreen.Bounds));
   if Length(ATPA) < 1 then
     Exit;
 
@@ -1683,23 +1761,8 @@ begin
   begin
     Mouse.Move(spots[i]);
     Wait(70);
-    if not Self.UptextIsMark() then
-      Continue;
-
-    InitialMarkCount := Inventory.CountItemStack('Mark of grace');
-    Mouse.Click(MOUSE_LEFT);
-    Result := MainScreen.DidRedClick;
-    if not Result then
-      Exit;
-
-    if WaitUntil(Inventory.CountItemStack('Mark of grace') > InitialMarkCount, 50, 4000) then
-    begin
-      Self.MarksGained := Inventory.CountItemStack('Mark of grace') - Self.StartingMarks;
-      WriteLn('[AGILITY] Picked up a Mark of grace');
-      WL.Activity.Restart();
-    end;
-    Self.DetectMarkMode();
-    Exit(True);
+    if Self.TakeHoveredMark() then
+      Exit(True);
   end;
 end;
 
@@ -1723,6 +1786,12 @@ begin
   known := False;
   for attempt := 1 to 3 do
   begin
+    if Self.ObstacleOverlayIsGreen() then
+    begin
+      Self.MarkMode := False;
+      WriteLn('[AGILITY] obstacles are green, leaving the mark');
+      Exit;
+    end;
     if Minimap.IsPlayerMoving() or (attempt > 1) then
     begin
       WaitUntil(not Minimap.IsPlayerMoving(), 50, 2500);
@@ -1744,12 +1813,16 @@ begin
       end;
     end;
 
-    if (best < 0) or (bestD > 24) then
+    if (best < 0) or (bestD > 36) then
     begin
       if known then
         Continue;
+      if (best >= 0) and (bestD <= 80) then
+        WriteLn('[AGILITY] item dot is ', bestD, 'px from the mark tile ', ToStr(tile));
       Exit;
     end;
+
+    WriteLn('[AGILITY] item dot is ', bestD, 'px from the mark tile ', ToStr(tile));
 
     if not known then
     begin
@@ -1767,7 +1840,7 @@ begin
       Self.FaceTile(tile);
 
     if Self.TileOnCurrentPlane(tile) then
-      MSRect := Minimap.PointToMSRect(dot, 4, 4).Expand(48)
+      MSRect := Map.GetTileMS(Self.ReadPosition().ToPoint(), tile, AGILITY_OVERLAY_HEIGHT)
     else
       MSRect := Minimap.PointToMSRect(dot, 1, 1);
     if Self.TryClickMarkOverlay(MSRect) then
@@ -1792,6 +1865,11 @@ begin
 
   Self.DetectAgilityPlugin();
   Self.DetectMarkMode();
+  if Self.ObstacleOverlayIsGreen() then
+  begin
+    Self.MarkMode := False;
+    Exit;
+  end;
   if not Self.MarkMode then
     Exit;
 
@@ -1864,10 +1942,20 @@ begin
   Result := False;
   if not Self.ReadConfirmedXP(xp) then
     Exit;
-  if (xp <= Self.PrevXP) or ((xp - Self.PrevXP) > AGILITY_XP_MAX_DELTA) then
+  if xp <= Self.PrevXP then
     Exit;
   Self.RememberXP(xp, why);
   Result := True;
+end;
+
+procedure AIOAgility.SnapshotXP();
+var
+  xp: Int64;
+begin
+  if not Self.ReadConfirmedXP(xp) then
+    Exit;
+  Self.ClickXP := xp;
+  Self.RememberXP(xp, 'total XP');
 end;
 
 function AIOAgility.ObstacleFell(idx: Int32): Boolean;
@@ -1907,6 +1995,14 @@ begin
   WaitUntil(not Minimap.IsPlayerMoving(), 80, Max(0, maxMs));
 end;
 
+procedure AIOAgility.WaitAfterYellowClick();
+begin
+  WriteLn('[AGILITY] yellow click, waiting until the walk finishes');
+  WaitUntil(Minimap.IsPlayerMoving(), 50, 4000);
+  Self.WaitUntilStopped(8000);
+  Self.DropPositionCache();
+end;
+
 procedure AIOAgility.NoteMovement();
 begin
   if Minimap.IsPlayerMoving() then
@@ -1935,7 +2031,7 @@ end;
 
 function AIOAgility.WaitForObstacleXP(maxTime: Int32; why: String; absorbExisting: Boolean; passedIdx: Int32 = -1): Boolean;
 var
-  t, started, hardStop, nextLook, planeLook: UInt64;
+  t, started, hardStop, nextLook, planeLook, pitLook: UInt64;
   baseline, xp, raw: Int64;
   elapsed: UInt64;
   holding, xpSeen, needPlane: Boolean;
@@ -1951,6 +2047,7 @@ begin
   started := GetTickCount();
   nextLook := started + 2000;
   planeLook := 0;
+  pitLook := 0;
   if (passedIdx >= 0) and (passedIdx < High(Self.Obstacles)) then
   begin
     nextPlane := Self.Obstacles[passedIdx + 1].Plane;
@@ -1959,25 +2056,35 @@ begin
   else if passedIdx = High(Self.Obstacles) then
     needPlane := Self.Obstacles[passedIdx].Plane <> 0;
   baseline := Self.PrevXP;
+  if Self.ClickXP > baseline then
+    baseline := Self.ClickXP;
 
   if absorbExisting and Self.ReadConfirmedXP(xp) and (xp > baseline) then
   begin
-    if (xp - baseline) <= AGILITY_XP_MAX_DELTA then
-    begin
-      Self.RememberXP(xp, why + ' (previous obstacle)');
-      baseline := Self.PrevXP;
-    end;
+    Self.RememberXP(xp, why + ' (previous obstacle)');
+    baseline := Self.PrevXP;
   end;
 
   t := GetTickCount() + UInt64(Max(0, maxTime));
   hardStop := t + 6000;
   while GetTickCount() < hardStop do
   begin
+    if (not xpSeen) and (GetTickCount() >= pitLook) then
+    begin
+      pitLook := GetTickCount() + 400;
+      Self.DropPositionCache();
+      if Self.ObstacleFell(passedIdx) then
+      begin
+        WriteLn('[AGILITY] ', why, ' fell to the ground');
+        Exit(False);
+      end;
+    end;
+
     raw := Self.SafeReadXPBar();
     if (not xpSeen) and (raw > baseline) and (raw > 0) then
     begin
       if not Self.ReadConfirmedXP(xp) then
-      else if (xp > baseline) and ((xp - baseline) <= AGILITY_XP_MAX_DELTA) then
+      else if xp > baseline then
       begin
         elapsed := GetTickCount() - started;
         if absorbExisting and (elapsed < AGILITY_XP_GRACE_MS) then
@@ -2248,30 +2355,37 @@ begin
   pos := Self.ReadPosition();
   if (Obs.Plane <> pos.Plane) or (not Self.TileOnCurrentPlane(tile)) then
     Exit;
-
-  mean := Map.GetTileMS(pos.ToPoint(), tile, AGILITY_OVERLAY_HEIGHT).Mean();
   if not Self.TileOnScreen(tile) then
-    Exit;
-
-  search := Self.ObstacleSearchBox(tile);
-  if not Self.FindObstacleOverlay(Obs, search, mean) then
     Exit;
 
   for clickTry := 1 to AGILITY_CLICK_RETRIES do
   begin
     if clickTry > 1 then
     begin
-      Mouse.Move(SRL.RandomPoint(PluginHoverBox));
-      if not WaitUntil(MainScreen.IsUpText(Obs.UpText), 40, 400) then
-        Continue;
+      pos := Self.ReadPosition();
+      if (Obs.Plane <> pos.Plane) or (not Self.TileOnCurrentPlane(tile)) then
+        Exit;
+      if not Self.TileOnScreen(tile) then
+        Self.FaceTile(tile);
+      if not Self.TileOnScreen(tile) then
+        Exit;
     end;
 
+    Self.SnapshotXP();
+    pos := Self.ReadPosition();
+    if (Obs.Plane <> pos.Plane) or (not Self.TileOnCurrentPlane(tile)) or (not Self.TileOnScreen(tile)) then
+      Exit;
+    mean := Map.GetTileMS(pos.ToPoint(), tile, AGILITY_OVERLAY_HEIGHT).Mean();
+    search := Self.ObstacleSearchBox(tile);
+    if not Self.FindObstacleOverlay(Obs, search, mean) then
+      Exit;
     Mouse.Click(MOUSE_LEFT);
     Result := Self.ReadObstacleClick();
     if Result <> ERSClickType.YELLOW then
       Exit;
 
     WriteLn('[AGILITY] yellow misclick on ', Obs.Name, ' - retrying');
+    Self.WaitAfterYellowClick();
   end;
 end;
 
@@ -2484,6 +2598,9 @@ begin
   click := ERSClickType.NONE;
   for clickTry := 1 to AGILITY_CLICK_RETRIES do
   begin
+    Self.SnapshotXP();
+    if not Self.FindObstacle(Obs) then
+      Exit(NOTFOUND);
     Mouse.Click(MOUSE_LEFT);
     click := Self.ReadObstacleClick();
     if click = ERSClickType.RED then
@@ -2492,8 +2609,7 @@ begin
       Exit(NOTFOUND);
 
     WriteLn('[AGILITY] yellow misclick on ', Obs.Name, ' - retrying');
-    if (clickTry < AGILITY_CLICK_RETRIES) and (not Self.FindObstacle(Obs)) then
-      Exit(NOTFOUND);
+    Self.WaitAfterYellowClick();
   end;
   if click <> ERSClickType.RED then
     Exit(NOTFOUND);
@@ -2648,6 +2764,7 @@ begin
   XPBar.Setup();
   Self.StartXP := Self.SafeReadXPBar();
   Self.PrevXP := Self.StartXP;
+  Self.ClickXP := Self.StartXP;
   Self.StartingMarks := Inventory.CountItemStack('Mark of grace');
   if Self.StartingMarks < 0 then
     Self.StartingMarks := 0;
@@ -2751,11 +2868,60 @@ begin
   Self.Report();
 end;
 
+{$IFDEF SCRIPT_GUI}
+
+procedure ApplySavedActionSettings();
+
 begin
+
+  BASHUseLauncherAccount();
+
+  Config.InitGUI();
+
+  Config.Username := BASHPremiumCurrentUser();
+
+  Config.LoadActionSettings();
+
+  if Trim(Config.SavedCourse) = '' then
+
+  TerminateScript('Choose a course in the Simba form or launcher settings, then press Start.');
+
+  Script.CourseIndex := FindCourseIndex(Config.SavedCourse);
+
+  BASHApplyStoredAntiban(Config.Username);
+
+  WriteLn('[LAUNCHER] Using the saved settings for ', Config.Username);
+
+end;
+
+{$ENDIF}
+
+
+
+begin
+
   InitAgilityCatalog();
+
   SettingsHandler.CheckBashProfileRequired();
+
   {$IFDEF SCRIPT_GUI}
-  Sync(@Config.Run);
+
+  if GetEnvironmentVariable('BASH_LAUNCHER') = '1' then
+
+  begin
+
+    ApplySavedActionSettings();
+
+    BASHSetupLauncherRemoteInput();
+
+  end
+
+  else
+
+    Sync(@Config.Run);
+
   {$ENDIF}
+
   Script.Run(WLSettings.MaxActions, WLSettings.MaxTime);
+
 end.

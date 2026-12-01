@@ -1,5 +1,5 @@
 {$UNDEF SCRIPT_ID}{$DEFINE SCRIPT_ID := 'c4a8f1e2-7b3d-4a9e-8c6f-1d2e3f4a5b6c'}
-{$UNDEF SCRIPT_REVISION}{$DEFINE SCRIPT_REVISION := '6'}
+{$UNDEF SCRIPT_REVISION}{$DEFINE SCRIPT_REVISION := '8'}
 {$IFDEF WINDOWS}{$DEFINE SCRIPT_GUI}{$ENDIF}
 {$I SRL-B/osr.simba}
 {$I BashLib/osr.simba}
@@ -1243,10 +1243,81 @@ var
 {$ENDIF}
 
 
+{$IFDEF SCRIPT_GUI}
+
+procedure ApplySavedActionSettings();
+
 begin
+
+  BASHUseLauncherAccount();
+
+  Config.InitGUI();
+
+  Config.Username := BASHPremiumCurrentUser();
+
+  Config.LoadActionSettings();
+
+  STOPATCOUNT := Config.SavedStopAtCount;
+
+  USESOUTHSIDE := Config.SavedUseSouthSide;
+
+  USENORTHSIDE := Config.SavedUseNorthSide;
+
+  ENABLESLOWMODE := Config.SavedEnableSlowMode;
+
+  ENABLEPLAYERDETECTION := Config.SavedEnablePlayerDetection;
+
+  case Config.SavedPlayerDetectionDelayIdx of
+
+  1: PLAYERDETECTIONDELAY := 10;
+
+  2: PLAYERDETECTIONDELAY := 20;
+
+  3: PLAYERDETECTIONDELAY := 30;
+
+  else
+
+  PLAYERDETECTIONDELAY := 0;
+
+  end;
+
+  ENABLEPREHOVER := Config.SavedEnablePreHover;
+
+  PINGONTERMINATED := Config.SavedPingOnTerminated;
+
+  BASHApplyStoredAntiban(Config.Username);
+
+  WriteLn('[LAUNCHER] Using the saved settings for ', Config.Username);
+
+end;
+
+{$ENDIF}
+
+
+
+begin
+
   Discord.Setup();
+
   {$IFDEF SCRIPT_GUI}
-  Sync(@Config.Run);
+
+  if GetEnvironmentVariable('BASH_LAUNCHER') = '1' then
+
+  begin
+
+    ApplySavedActionSettings();
+
+    BASHSetupLauncherRemoteInput();
+
+  end
+
+  else
+
+    Sync(@Config.Run);
+
   {$ENDIF}
+
   VolcanicAshMiner.Run(WLSettings.MaxActions, WLSettings.MaxTime);
+
 end.
+

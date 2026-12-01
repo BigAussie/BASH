@@ -1,5 +1,5 @@
 {$UNDEF SCRIPT_ID}{$DEFINE SCRIPT_ID := 'd4b8e2a7-9c31-4f6b-8a15-7e2c9d04f6b8'}
-{$UNDEF SCRIPT_REVISION}{$DEFINE SCRIPT_REVISION := '6'}
+{$UNDEF SCRIPT_REVISION}{$DEFINE SCRIPT_REVISION := '8'}
 {$IFDEF WINDOWS}{$DEFINE SCRIPT_GUI}{$ENDIF}
 {$I SRL-B/osr.simba}
 {$I BashLib/osr.simba}
@@ -1946,11 +1946,58 @@ end;
 {$I BashLib/optional/handlers/bashgui_host_scriptgui.simba}
 {$ENDIF}
 
+{$IFDEF SCRIPT_GUI}
+
+procedure ApplySavedActionSettings();
+
 begin
+
+  BASHUseLauncherAccount();
+
+  Config.InitGUI();
+
+  Config.Username := BASHPremiumCurrentUser();
+
+  Config.LoadActionSettings();
+
+  Script.Mode := ModeFromString(Config.SavedMode);
+
+  Script.FletchItem := ResolveFletchItem(Config.SavedFletch);
+
+  BASHApplyStoredAntiban(Config.Username);
+
+  WriteLn('[LAUNCHER] Using the saved settings for ', Config.Username);
+
+end;
+
+{$ENDIF}
+
+
+
+begin
+
   SettingsHandler.CheckBashProfileRequired();
+
   Discord.Setup();
+
   {$IFDEF SCRIPT_GUI}
-  Sync(@Config.Run);
+
+  if GetEnvironmentVariable('BASH_LAUNCHER') = '1' then
+
+  begin
+
+    ApplySavedActionSettings();
+
+    BASHSetupLauncherRemoteInput();
+
+  end
+
+  else
+
+    Sync(@Config.Run);
+
   {$ENDIF}
+
   Script.Run(WLSettings.MaxActions, WLSettings.MaxTime);
+
 end.

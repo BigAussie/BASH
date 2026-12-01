@@ -1,5 +1,5 @@
 {$UNDEF SCRIPT_ID}{$DEFINE SCRIPT_ID := 'f8c2a1e4-7b39-4d6a-9e15-3c0b8f7d2a61'}
-{$UNDEF SCRIPT_REVISION}{$DEFINE SCRIPT_REVISION := '1'}
+{$UNDEF SCRIPT_REVISION}{$DEFINE SCRIPT_REVISION := '3'}
 {$IFDEF WINDOWS}{$DEFINE SCRIPT_GUI}{$ENDIF}
 {$I SRL-B/osr.simba}
 {$I BashLib/osr.simba}
@@ -363,9 +363,52 @@ var
   Config: TConfig;
 {$ENDIF}
 
+
+{$IFDEF SCRIPT_GUI}
+
+procedure ApplySavedActionSettings();
+
 begin
+
+  BASHUseLauncherAccount();
+
+  Config.InitGUI();
+
+  Config.Username := BASHPremiumCurrentUser();
+
+  Config.LoadActionSettings();
+
+  BASHApplyStoredAntiban(Config.Username);
+
+  WriteLn('[LAUNCHER] Using the saved settings for ', Config.Username);
+
+end;
+
+{$ENDIF}
+
+
+
+begin
+
   {$IFDEF SCRIPT_GUI}
-  Sync(@Config.Run);
+
+  if GetEnvironmentVariable('BASH_LAUNCHER') = '1' then
+
+  begin
+
+    ApplySavedActionSettings();
+
+    BASHSetupLauncherRemoteInput();
+
+  end
+
+  else
+
+    Sync(@Config.Run);
+
   {$ENDIF}
+
   Alcher.Run(WLSettings.MaxActions, WLSettings.MaxTime);
+
 end.
+
