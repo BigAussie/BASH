@@ -1,5 +1,5 @@
 {$UNDEF SCRIPT_ID}{$DEFINE SCRIPT_ID := 'c8e4a1b7-3f26-4d9e-a5c0-1b7e9d4f2a86'}
-{$UNDEF SCRIPT_REVISION}{$DEFINE SCRIPT_REVISION := '5'}
+{$UNDEF SCRIPT_REVISION}{$DEFINE SCRIPT_REVISION := '6'}
 {$IFDEF WINDOWS}{$DEFINE SCRIPT_GUI}{$ENDIF}
 {$DEFINE BASH_FARM_WITH_BIRDHOUSE}
 {$I SRL-B/osr.simba}
@@ -239,7 +239,9 @@ begin
   ENABLEFARMRUNS := StrToBoolDef(ReadINI(Self.Username + BA_ASP_SETTINGS, 'EnableFarmRuns', BA_SETTINGS_FILE), False);
   BIRDHOUSEENABLED := StrToBoolDef(ReadINI(Self.Username + BA_ASP_SETTINGS, 'EnableBirdhouseRuns', BA_SETTINGS_FILE), False);
   BANKRETURNMETHOD := ReadINI(Self.Username + BA_ASP_SETTINGS, 'BankReturnMethod', BA_SETTINGS_FILE);
-  if BANKRETURNMETHOD = '' then
+  if not (ENABLEFARMRUNS or BIRDHOUSEENABLED) then
+    BANKRETURNMETHOD := '(none)'
+  else if (BANKRETURNMETHOD = '') or SameText(BANKRETURNMETHOD, '(none)') then
     BANKRETURNMETHOD := 'Runes';
   SCRIPTMODE := ReadINI(Self.Username + BA_ASP_SETTINGS, 'ScriptMode', BA_SETTINGS_FILE);
   if SCRIPTMODE = '' then
@@ -292,6 +294,8 @@ begin
     if BANKRETURNMETHOD = '' then
       BANKRETURNMETHOD := 'Runes';
   end;
+  if not (ENABLEFARMRUNS or BIRDHOUSEENABLED) then
+    BANKRETURNMETHOD := '(none)';
 
   WriteINI(Self.Username + BA_ASP_SETTINGS, 'EnableFarmRuns', BoolToStr(ENABLEFARMRUNS, 'true', 'false'), BA_SETTINGS_FILE);
   WriteINI(Self.Username + BA_ASP_SETTINGS, 'EnableBirdhouseRuns', BoolToStr(BIRDHOUSEENABLED, 'true', 'false'), BA_SETTINGS_FILE);
